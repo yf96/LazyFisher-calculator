@@ -84,6 +84,7 @@ python build_data.py && python main.py
 | `b` | 最佳真饵类型 | string | 见下方真饵类型枚举 |
 | `u` | 最佳拟饵类型 | string | 见下方拟饵类型枚举 |
 | `s` | 体型系数 | float | 默认 1.0，影响鱼体重 |
+| `br` | 基础分布 | float | 0~1 的比例值，计算器中按百分比显示 |
 
 **真饵类型枚举**: `worm` `small_fish` `shrimp` `shellfish` `snail` `corn` `algae_paste` `grass` `insect` `paste` `crab` `grain`
 

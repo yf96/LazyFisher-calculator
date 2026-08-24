@@ -35,6 +35,21 @@ def gauss(x, mu, sigma):
         return 1.0 if x == mu else 0.0
     return math.exp(-(x - mu) ** 2 / sigma ** 2)
 
+def format_ratio(value):
+    """将数据库中的 0~1 比例格式化为百分比，保留有效小数。"""
+    if value is None:
+        return '-'
+    percent = float(value) * 100
+    if math.isclose(percent, round(percent), abs_tol=1e-9):
+        return f"{int(round(percent))}%"
+    return f"{percent:.2f}".rstrip('0').rstrip('.') + '%'
+
+def format_match(score, level=None):
+    """显示完整匹配度和等级；渲染时为三级等级预留宽度。"""
+    percent = min(score * 100, 100)
+    level_text = f" · Lv.{level}" if level else ''
+    return f"匹配 {percent:.0f}%{level_text}"
+
 def hook_match(mouth, size, rod_type):
     gh = max((20 - size) / 2, 0)
     if rod_type == 'lure':
@@ -142,10 +157,17 @@ BAIT_REV = {v: k for k, v in BAIT_CN.items()}
 class CalculatorApp:
     def __init__(self, root):
         self.root = root
-        root.title("LazyFisher 钓鱼计算器 v1.3.0")
-        root.geometry("688x1223")
-        root.resizable(False, False)
+        root.title("LazyFisher 钓鱼计算器 v1.4.0")
+        root.geometry("696x1223")
+        root.minsize(696, 420)
+        root.resizable(False, True)
         root.configure(bg=COLORS['bg'])
+
+        self.fish_names = sorted(set(
+            fn for reg in REGIONS.values() for fn in reg['f']
+        ))
+        self.selected_fish = None
+        self._selecting_fish = False
 
         # Top bar
         bar = tk.Frame(root, bg=COLORS['card'], height=42)
@@ -215,12 +237,12 @@ class CalculatorApp:
             return  # 内容不溢出，不滚动
         self.canvas.yview_scroll(int(-1*(event.delta/120)), 'units')
 
-    def _make_entry(self, parent, text, fg, bg, wch=0):
-        """创建只读 Entry，点击自动全选并复制到剪贴板。wch>0 时固定字符宽（保证多卡片列对齐）"""
+    def _make_entry(self, parent, text, fg, bg):
+        """创建由外层像素列宽控制的只读 Entry，点击自动全选并复制到剪贴板。"""
         var = tk.StringVar(value=text)
         e = tk.Entry(parent, textvariable=var, font=('Microsoft YaHei', FONT_SIZE),
                      fg=fg, bg=bg, relief='flat', readonlybackground=bg,
-                     state='readonly', width=wch, justify='center')
+                     state='readonly', width=1, justify='center')
         def on_click(event):
             e.select_range(0, 'end')
             self.root.clipboard_clear()
@@ -252,14 +274,16 @@ class CalculatorApp:
         try: return max(1, min(int(v), 200))
         except: return 1
 
-    def show_empty(self):
+    def show_empty(self, message="输入鱼名开始查询"):
         for w in self.res_frame.winfo_children():
             w.destroy()
         tk.Label(self.res_frame, text="🐟", font=('', 24), bg=COLORS['bg'], fg=COLORS['text2']).pack(pady=(60,8))
-        tk.Label(self.res_frame, text="输入鱼名开始查询", font=('Microsoft YaHei', FONT_SIZE),
+        tk.Label(self.res_frame, text=message, font=('Microsoft YaHei', FONT_SIZE),
                  bg=COLORS['bg'], fg=COLORS['text2']).pack()
 
     def on_fish_change(self, *a):
+        if not self._selecting_fish:
+            self.selected_fish = None
         # 每次搜索鱼种时打窝重置默认：倍率空、类型活小鱼
         if self.ground_var.get() != '':
             self.ground_var.set('')
@@ -273,16 +297,17 @@ class CalculatorApp:
         if not q:
             self.show_empty()
             return
-        fish_names = sorted(set(
-            fn for reg in REGIONS.values()
-            for fn in reg['f'] if q in fn or fn in q
-        ))
-        if not fish_names:
-            self.show_empty()
+
+        if self.selected_fish == q and q in self.fish_names:
+            self.show_results([q])
             return
-        if len(fish_names) > 1 and q not in fish_names:
-            self.show_match_list(fish_names)
-        self.show_results(fish_names)
+
+        fish_names = [fn for fn in self.fish_names if q in fn]
+        if not fish_names:
+            self.show_empty("未找到包含该文字的鱼名")
+            return
+        self.show_match_list(fish_names)
+        self.show_empty("请从搜索框下方的候选鱼名中选择")
 
     def show_match_list(self, names):
         self.hide_match_list()
@@ -324,8 +349,12 @@ class CalculatorApp:
         lb = tk.Listbox(inner, font=('Microsoft YaHei', FONT_SIZE), bg=COLORS['card'],
                          selectbackground='#e0e8f0', relief='flat', bd=0, highlightthickness=0,
                          activestyle='none')
-        lb.pack(fill='both', expand=True)
-        for n in names[:12]:
+        lb.pack(side='left', fill='both', expand=True)
+        if len(names) > 12:
+            sb = ttk.Scrollbar(inner, orient='vertical', command=lb.yview)
+            sb.pack(side='right', fill='y')
+            lb.configure(yscrollcommand=sb.set)
+        for n in names:
             lb.insert('end', n)
         lb.bind('<<ListboxSelect>>', lambda e: self.select_from_list(lb, names))
 
@@ -341,9 +370,14 @@ class CalculatorApp:
     def select_from_list(self, lb, names):
         sel = lb.curselection()
         if sel:
+            selected = names[sel[0]]
             self.hide_match_list()
-            self.fish_var.set(names[sel[0]])
-            self.on_input()
+            self.selected_fish = selected
+            self._selecting_fish = True
+            try:
+                self.fish_var.set(selected)
+            finally:
+                self._selecting_fish = False
 
     def hide_match_list(self):
         # 解绑全局点击
@@ -390,12 +424,12 @@ class CalculatorApp:
         tk.Label(self.res_frame, text=summary, font=('Microsoft YaHei', FONT_SIZE),
                  bg=COLORS['bg'], fg=COLORS['text2'], anchor='w').pack(fill='x', padx=10, pady=(8,4))
 
-        # 固定列宽 & 间距（grid 布局）；mk 按列固定字符宽保证多卡片对齐
-        # 用户方案：wch 23/18/18/18 = 616px 内容 + 3 处间距 24px = 72px → 窗口 688px（16:9）
-        COL_W = [150, 150, 150, 150]  # 仅 minsize 兜底，列宽由 Entry 固定字符宽主导
-        HDR_W = [23, 18, 18, 18]      # 表头与单元格同宽，保证对齐
+        # 按 Microsoft YaHei 13 实测最长内容设置像素列宽，不再依赖 Entry 字符宽度。
+        # 174 + 192 + 165 + 107 + 3×16 = 686px；窗口左右各留 5px。
+        COL_W = [174, 192, 165, 107]
         COL_HDR = ['渔场', '拟饵' if rod == 'lure' else '真饵', '鱼钩', '装备参数']
-        COL_GAP = 24
+        COL_GAP = 16
+        SIDE_PAD = 5
 
         for fn, regions in all_r:
             if len(all_r) > 1:
@@ -403,19 +437,19 @@ class CalculatorApp:
                          bg=COLORS['bg'], fg=COLORS['accent'], anchor='w').pack(fill='x', padx=10, pady=(10,4))
 
             card = tk.Frame(self.res_frame, bg=COLORS['bg'])
-            card.pack(fill='x', padx=0, pady=1)
+            card.pack(fill='x', padx=SIDE_PAD, pady=1)
             for i, w in enumerate(COL_W):
-                card.grid_columnconfigure(i, minsize=w, weight=1)
+                card.grid_columnconfigure(i, minsize=w + (COL_GAP if i < 3 else 0), weight=0)
 
             # Header row 0
             hdr = tk.Frame(card, bg=COLORS['thead'])
             hdr.grid(row=0, column=0, columnspan=4, sticky='ew')
             for i, w in enumerate(COL_W):
-                hdr.grid_columnconfigure(i, minsize=w, weight=1)
+                hdr.grid_columnconfigure(i, minsize=w + (COL_GAP if i < 3 else 0), weight=0)
             for i, label in enumerate(COL_HDR):
                 gap = (0, COL_GAP) if i < 3 else (0, 0)
                 tk.Label(hdr, text=label, font=('Microsoft YaHei', FONT_SIZE, 'bold'),
-                         bg=COLORS['thead'], fg='#384860', anchor='center', width=HDR_W[i])\
+                         bg=COLORS['thead'], fg='#384860', anchor='center')\
                   .grid(row=0, column=i, sticky='ew', padx=gap, pady=2)
 
             # Data rows — 每列统一 4 行 Entry
@@ -436,10 +470,8 @@ class CalculatorApp:
                 # === Col1: 渔场 (4行) ===
                 c1 = tk.Frame(card, bg=bg)
                 c1.grid(row=row_idx, column=0, sticky='nsew', padx=gap, pady=3)
-                # mk 按列固定字符宽 23/18/18/18，保证多卡片列对齐
                 def mk(parent, text, fg, bg):
-                    wch = 23 if parent is c1 else 18
-                    return self._make_entry(parent, text, fg, bg, wch)
+                    return self._make_entry(parent, text, fg, bg)
                 mk(c1, reg['n'], tg, bg).pack(fill='x')
                 mk(c1, f"Lv.{reg['lv']} · {TYPE_CN.get(reg['t'], reg['t'])}", t3, bg).pack(fill='x')
                 # Row3: 自有船显示出现率；岸钓显示打窝状态（路亚不吃窝）；其余留空
@@ -452,7 +484,7 @@ class CalculatorApp:
                         mk(c1, '无窝', t3, bg).pack(fill='x')
                 else:
                     mk(c1, '', t3, bg).pack(fill='x')
-                mk(c1, '', t3, bg).pack(fill='x')
+                mk(c1, f"基础分布 {format_ratio(fish.get('br'))}", t3, bg).pack(fill='x')
 
                 # === Col2: 饵 (4行) ===
                 c2 = tk.Frame(card, bg=bg)
@@ -471,7 +503,7 @@ class CalculatorApp:
                         parts = bl['n'].split(' · ', 1)
                         mk(c2, parts[0], tg, bg).pack(fill='x')
                         mk(c2, parts[1] if len(parts)>1 else '', tg, bg).pack(fill='x')
-                        mk(c2, f"匹配 {min(bls*100,100):.0f}% · Lv.{bl['lv']}", t3, bg).pack(fill='x')
+                        mk(c2, format_match(bls, bl.get('lv')), t3, bg).pack(fill='x')
                         mk(c2, '', t3, bg).pack(fill='x')
                     else:
                         mk(c2, '—', t2, bg).pack(fill='x')
@@ -494,14 +526,12 @@ class CalculatorApp:
 
                     b_lv = bait_level(bn)
                     mouth_lv = bait_level(mouth_bn)
-                    b_lv_str = f" · Lv.{b_lv}" if b_lv else ""
-                    mouth_lv_str = f" · Lv.{mouth_lv}" if mouth_lv else ""
                     # 第1、2行：沿用鱼种真饵类型偏好的最佳饵
                     mk(c2, bait_name(bn), tg, bg).pack(fill='x')
-                    mk(c2, f"匹配 {bs*100:.0f}%{b_lv_str}", tg, bg).pack(fill='x')
+                    mk(c2, format_match(bs, b_lv), tg, bg).pack(fill='x')
                     # 第3、4行：只按鱼口尺寸选择最佳饵，忽略类型偏好
                     mk(c2, bait_name(mouth_bn), tg, bg).pack(fill='x')
-                    mk(c2, f"匹配 {mouth_bs*100:.0f}%{mouth_lv_str}", t3, bg).pack(fill='x')
+                    mk(c2, format_match(mouth_bs, mouth_lv), t3, bg).pack(fill='x')
 
                 # === Col3: 鱼钩 (4行) ===
                 c3 = tk.Frame(card, bg=bg)
@@ -519,12 +549,12 @@ class CalculatorApp:
                     h_lv = bh.get('lv') if bh.get('lv') else ''
                     mk(c3, parts[0], tg, bg).pack(fill='x')
                     mk(c3, parts[1] if len(parts)>1 else '', tg, bg).pack(fill='x')
-                    mk(c3, f"匹配 {min(bhs*100,100):.0f}% · Lv.{h_lv}", t3, bg).pack(fill='x')
+                    mk(c3, format_match(bhs, h_lv), t3, bg).pack(fill='x')
                 else:
                     mk(c3, '—', t2, bg).pack(fill='x')
                     mk(c3, '', tg, bg).pack(fill='x')
                     mk(c3, '', t3, bg).pack(fill='x')
-                mk(c3, '', t3, bg).pack(fill='x')
+                mk(c3, f"真实鱼口：{fish['m']:.1f}", t3, bg).pack(fill='x')
 
                 # === Col4: 装备参数 (4行) ===
                 c4 = tk.Frame(card, bg=bg)
@@ -540,7 +570,7 @@ class CalculatorApp:
                     # 底钓：第一行鱼的水层（如"表层鱼"），第二行空，第三行非底层鱼警告（底钓贴底）
                     mk(c4, LAYER_CN[fish['l']] + '鱼', tg, bg).pack(fill='x')
                     mk(c4, '', tg, bg).pack(fill='x')
-                    mk(c4, '⚠ 水层不匹配' if fish['l'] != 'deep' else '', wr, bg).pack(fill='x')
+                    mk(c4, '⚠ 水层打折' if fish['l'] != 'deep' else '', wr, bg).pack(fill='x')
                 elif rod in ('iso','match') and ld:
                     mk(c4, '线深', tg, bg).pack(fill='x')
                     mk(c4, str(ld[0]), tg, bg).pack(fill='x')
